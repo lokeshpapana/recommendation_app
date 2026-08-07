@@ -1,0 +1,776 @@
+"""
+Supermarket Recommendation System - FastAPI Backend
+"""
+import os
+import sqlite3
+import pandas as pd
+import numpy as np
+from itertools import combinations
+from collections import defaultdict
+from fastapi import FastAPI, HTTPException, Body
+from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+from typing import List, Dict, Optional, Tuple, Union
+
+# Paths
+DATA_FILE = r"C:\Users\lokes\Downloads\projects\project 1\data\supermarket_100k_200items_FIXED_100k.csv"
+DB_FILE = os.path.join(os.path.dirname(__file__), "supermarket.db")
+STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
+
+# FastAPI app
+app = FastAPI(title="Supermarket Recommendation System", version="1.0.0")
+
+# CORS middleware
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Mount static files
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+# ==================== Data Models ====================
+class ProductInfo(BaseModel):
+    id: str
+    name: str
+    category: str
+    price: float
+    image_url: str
+    rating: float = 4.0
+    review_count: int = 0
+    avg_rating: Optional[float] = None
+
+class BasketItem(BaseModel):
+    item_name: str
+    quantity: int
+    price: float
+
+class BasketCompletion(BaseModel):
+    current_items: List[ProductInfo]
+    recommended_items: List[ProductInfo]
+    rules_used: List[Dict]
+
+class NextItemPrediction(BaseModel):
+    current_items: List[str]
+    predicted_next_items: List[ProductInfo]
+    model_type: str
+
+class CouponRecommendation(BaseModel):
+    user_id: str
+    basket_items: List[str]
+    total_amount: float
+    available_coupons: List[Dict]
+
+class AssociationRule(BaseModel):
+    antecedent: List[str]
+    consequent: List[str]
+    support: float
+    confidence: float
+    lift: float
+
+# ==================== Database Initialization ====================
+def init_database():
+    """Initialize SQLite database from CSV data"""
+    if os.path.exists(DB_FILE):
+        os.remove(DB_FILE)
+    
+    conn = sqlite3.connect(DB_FILE)
+    cursor = conn.cursor()
+    
+    cursor.execute("""
+        CREATE TABLE users (
+            user_id TEXT PRIMARY KEY,
+            age INTEGER,
+            gender TEXT,
+            city TEXT,
+            membership_type TEXT
+        )
+    """)
+    
+    cursor.execute("""
+        CREATE TABLE products (
+            item_id TEXT PRIMARY KEY,
+            item_name TEXT UNIQUE,
+            category TEXT,
+            unit_price REAL
+        )
+    """)
+    
+    cursor.execute("""
+        CREATE TABLE transactions (
+            transaction_id TEXT PRIMARY KEY,
+            user_id TEXT,
+            date TEXT,
+            hour INTEGER,
+            is_weekend INTEGER,
+            payment_type TEXT,
+            total_amount REAL,
+            coupon_code TEXT,
+            discount_amount REAL,
+            final_amount REAL,
+            FOREIGN KEY (user_id) REFERENCES users(user_id)
+        )
+    """)
+    
+    cursor.execute("""
+        CREATE TABLE transaction_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            transaction_id TEXT,
+            item_id INTEGER,
+            item_name TEXT,
+            quantity INTEGER,
+            unit_price REAL,
+            amount REAL,
+            FOREIGN KEY (transaction_id) REFERENCES transactions(transaction_id)
+        )
+    """)
+    
+    cursor.execute("""
+        CREATE TABLE coupons (
+            coupon_code TEXT PRIMARY KEY,
+            coupon_type TEXT,
+            discount_value REAL,
+            description TEXT
+        )
+    """)
+    
+    cursor.execute("""
+        CREATE TABLE user_item_interactions (
+            user_id TEXT,
+            item_name TEXT,
+            interaction_count INTEGER,
+            PRIMARY KEY (user_id, item_name)
+        )
+    """)
+    
+    cursor.execute("""
+        CREATE TABLE association_rules (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            antecedent TEXT,
+            consequent TEXT,
+            support REAL,
+            confidence REAL,
+            lift REAL
+        )
+    """)
+    
+    cursor.execute("CREATE INDEX idx_tx_items_txn_id ON transaction_items(transaction_id)")
+    cursor.execute("CREATE INDEX idx_tx_items_item_name ON transaction_items(item_name)")
+    cursor.execute("CREATE INDEX idx_tx_user_id ON transactions(user_id)")
+    cursor.execute("CREATE INDEX idx_tx_date ON transactions(date)")
+    cursor.execute("CREATE INDEX idx_rules_antecedent ON association_rules(antecedent)")
+    
+    conn.commit()
+    conn.close()
+    print("Database tables created successfully")
+
+def load_data():
+    """Load CSV data into SQLite database"""
+    df = pd.read_csv(DATA_FILE)
+    
+    conn = sqlite3.connect(DB_FILE)
+    
+    users_df = df.groupby('user_id').agg(
+        age=('user_id', 'count'),
+        gender=('payment_type', lambda x: 'Unknown'),
+        city=('store_id', str),
+        membership_type=('day_of_week', lambda x: 'Regular')
+    ).reset_index()
+    users_df.columns = ['user_id', 'age', 'gender', 'city', 'membership_type']
+    users_df['age'] = users_df['age'].astype(int)
+    users_df.to_sql('users', conn, if_exists='append', index=False)
+    
+    products_df = df.drop_duplicates(subset=['item_id']).reset_index(drop=True)
+    products_df.to_sql('products', conn, if_exists='append', index=False)
+    
+    tx_items_df = df[['transaction_id', 'item_id', 'item_name', 'quantity', 'unit_price', 'amount']].copy()
+    tx_items_df['quantity'] = tx_items_df['quantity'].astype(int)
+    tx_items_df.to_sql('transaction_items', conn, if_exists='append', index=False)
+    
+    coupons_df = pd.DataFrame([
+        {'coupon_code': 'SAVE10', 'coupon_type': 'percentage', 'discount_value': 10, 'description': '10% off on orders above $50'},
+        {'coupon_code': 'SAVE20', 'coupon_type': 'percentage', 'discount_value': 20, 'description': '20% off on orders above $100'},
+        {'coupon_code': 'BOGO', 'coupon_type': 'bogo', 'discount_value': 100, 'description': 'Buy one get one free on selected items'},
+        {'coupon_code': 'WELCOME', 'coupon_type': 'fixed', 'discount_value': 50, 'description': '$50 welcome discount'},
+        {'coupon_code': 'FIRST50', 'coupon_type': 'fixed', 'discount_value': 50, 'description': 'First 50 orders get $50 off'},
+        {'coupon_code': 'FESTIVE15', 'coupon_type': 'percentage', 'discount_value': 15, 'description': '15% off on festive season'},
+        {'coupon_code': 'NO_COUPON', 'coupon_type': 'none', 'discount_value': 0, 'description': 'No discount applied'}
+    ])
+    coupons_df.to_sql('coupons', conn, if_exists='append', index=False)
+    
+    user_item_df = df.groupby(['user_id', 'item_name']).agg(
+        interaction_count=('quantity', 'sum')
+    ).reset_index()
+    user_item_df.columns = ['user_id', 'item_name', 'interaction_count']
+    user_item_df['interaction_count'] = user_item_df['interaction_count'].astype(int)
+    user_item_df.to_sql('user_item_interactions', conn, if_exists='append', index=False)
+    
+    conn.commit()
+    conn.close()
+    print(f"Data loaded: {len(df)} rows, {df['transaction_id'].nunique()} transactions, {df['item_name'].nunique()} products")
+
+def mine_association_rules():
+    """Mine association rules from transactions using Apriori algorithm"""
+    conn = sqlite3.connect(DB_FILE)
+    
+    cursor = conn.cursor()
+    cursor.execute("""
+        SELECT transaction_id, item_name 
+        FROM transaction_items 
+        ORDER BY transaction_id, item_id
+    """)
+    
+    tx_items = cursor.fetchall()
+    baskets = defaultdict(set)
+    for txn_id, item_name in tx_items:
+        baskets[txn_id].add(item_name)
+    
+    conn.close()
+    
+    basket_list = [items for items in baskets.values()]
+    n_baskets = len(basket_list)
+    
+    item_counts = defaultdict(int)
+    for basket in basket_list:
+        for item in basket:
+            item_counts[item] += 1
+    
+    min_support = 0.02
+    min_confidence = 0.2
+    min_lift = 1.1
+    
+    frequent_items = {item for item, count in item_counts.items() 
+                      if count / n_baskets >= min_support}
+    
+    pair_counts = defaultdict(int)
+    for basket in basket_list:
+        frequent_in_basket = basket & frequent_items
+        for pair in combinations(sorted(frequent_in_basket), 2):
+            pair_counts[pair] += 1
+    
+    conn = sqlite3.connect(DB_FILE)
+    cursor = conn.cursor()
+    
+    for (item1, item2), count in pair_counts.items():
+        support = count / n_baskets
+        
+        if item_counts[item1] > 0:
+            confidence = count / item_counts[item1]
+            lift = confidence / (item_counts[item2] / n_baskets)
+            if confidence >= min_confidence and lift >= min_lift:
+                cursor.execute("""
+                    INSERT OR REPLACE INTO association_rules 
+                    (antecedent, consequent, support, confidence, lift)
+                    VALUES (?, ?, ?, ?, ?)
+                """, (item1, item2, support, confidence, lift))
+            
+            if item_counts[item2] > 0:
+                confidence2 = count / item_counts[item2]
+                lift2 = confidence2 / (item_counts[item1] / n_baskets)
+                if confidence2 >= min_confidence and lift2 >= min_lift:
+                    cursor.execute("""
+                        INSERT OR REPLACE INTO association_rules 
+                        (antecedent, consequent, support, confidence, lift)
+                        VALUES (?, ?, ?, ?, ?)
+                    """, (item2, item1, support, confidence2, lift2))
+    
+    conn.commit()
+    conn.close()
+    print(f"Association rules mined successfully")
+
+def ensure_database():
+    """Ensure database exists and is populated"""
+    if not os.path.exists(DB_FILE):
+        init_database()
+        load_data()
+        mine_association_rules()
+    
+    conn = sqlite3.connect(DB_FILE)
+    cursor = conn.cursor()
+    cursor.execute("SELECT COUNT(*) FROM association_rules")
+    rule_count = cursor.fetchone()[0]
+    conn.close()
+    
+    if rule_count == 0:
+        mine_association_rules()
+
+ensure_database()
+
+# ==================== Helper Functions ====================
+def get_db():
+    conn = sqlite3.connect(DB_FILE)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+def get_product_info(item_name: str, conn) -> Dict:
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM products WHERE item_name = ?", (item_name,))
+    row = cursor.fetchone()
+    if row:
+        return {
+            "id": row['item_id'],
+            "name": row['item_name'],
+            "category": row['category'],
+            "price": row['unit_price'],
+            "image_url": row['image_url'] if 'image_url' in row.keys() and row['image_url'] else f"/static/images/products/{row['item_id']}.svg",
+            "rating": row['rating'] if 'rating' in row.keys() else 4.0,
+            "review_count": row['review_count'] if 'review_count' in row.keys() else 0,
+            "avg_rating": row['rating'] if 'rating' in row.keys() else 4.0
+        }
+    return None
+
+# ==================== API Endpoints ====================
+@app.get("/api/products", response_model=List[ProductInfo])
+def get_products(category: Optional[str] = None, limit: int = 100):
+    conn = get_db()
+    cursor = conn.cursor()
+    
+    if category:
+        cursor.execute("SELECT * FROM products WHERE category = ? ORDER BY item_name LIMIT ?", (category, limit))
+    else:
+        cursor.execute("SELECT * FROM products ORDER BY item_name LIMIT ?", (limit,))
+    
+    rows = cursor.fetchall()
+    conn.close()
+    
+    return [ProductInfo(
+        id=row['item_id'],
+        name=row['item_name'],
+        category=row['category'],
+        price=row['unit_price'],
+        image_url=row['image_url'] if row['image_url'] else f"/static/images/products/{row['item_id']}.svg",
+        rating=row['rating'] if 'rating' in row.keys() else 4.0,
+        review_count=row['review_count'] if 'review_count' in row.keys() else 0,
+        avg_rating=row['rating'] if 'rating' in row.keys() else 4.0
+    ) for row in rows]
+
+@app.get("/api/categories")
+def get_categories():
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT DISTINCT category FROM products ORDER BY category")
+    categories = [row['category'] for row in cursor.fetchall()]
+    conn.close()
+    return {"categories": categories}
+
+@app.get("/api/association-rules", response_model=List[AssociationRule])
+def get_association_rules(antecedent: Optional[str] = None, min_confidence: float = 0.2, limit: int = 50):
+    conn = get_db()
+    cursor = conn.cursor()
+    
+    if antecedent:
+        cursor.execute("""
+            SELECT antecedent, consequent, support, confidence, lift 
+            FROM association_rules 
+            WHERE antecedent = ? AND confidence >= ?
+            ORDER BY confidence DESC, lift DESC
+            LIMIT ?
+        """, (antecedent, min_confidence, limit))
+    else:
+        cursor.execute("""
+            SELECT antecedent, consequent, support, confidence, lift 
+            FROM association_rules 
+            WHERE confidence >= ?
+            ORDER BY confidence DESC, lift DESC
+            LIMIT ?
+        """, (min_confidence, limit))
+    
+    rows = cursor.fetchall()
+    conn.close()
+    
+    return [AssociationRule(
+        antecedent=[row['antecedent']],
+        consequent=[row['consequent']],
+        support=row['support'],
+        confidence=row['confidence'],
+        lift=row['lift']
+    ) for row in rows]
+
+@app.post("/api/basket-completion", response_model=BasketCompletion)
+def basket_completion(items: List[str] = Body(...)):
+    conn = get_db()
+    cursor = conn.cursor()
+
+    rules_used = []
+    recommended_names = set()
+
+    for item in items:
+        cursor.execute("""
+            SELECT antecedent, consequent, support, confidence, lift
+            FROM association_rules
+            WHERE antecedent = ?
+            ORDER BY confidence DESC, lift DESC
+            LIMIT 10
+        """, (item,))
+
+        for row in cursor.fetchall():
+            if row['consequent'] not in items and row['consequent'] not in recommended_names:
+                recommended_names.add(row['consequent'])
+                rules_used.append({
+                    "antecedent": row['antecedent'],
+                    "consequent": row['consequent'],
+                    "confidence": row['confidence'],
+                    "lift": row['lift']
+                })
+
+    current_items_info = []
+    for name in items:
+        info = get_product_info(name, conn)
+        if info:
+            rec = ProductInfo(**info)
+            rec.avg_rating = info.get('avg_rating', 4.0)
+            current_items_info.append(rec)
+
+    recommended_items = []
+    for name in list(recommended_names)[:10]:
+        info = get_product_info(name, conn)
+        if info:
+            rec = ProductInfo(**info)
+            rec.avg_rating = info.get('avg_rating', 4.0)
+            recommended_items.append(rec)
+
+    conn.close()
+
+    return BasketCompletion(
+        current_items=current_items_info,
+        recommended_items=recommended_items,
+        rules_used=rules_used[:10]
+    )
+
+@app.get("/api/next-item", response_model=NextItemPrediction)
+@app.post("/api/next-item", response_model=NextItemPrediction)
+def predict_next_item(user_id: Optional[str] = None, items: Optional[List[str]] = None):
+    conn = get_db()
+    cursor = conn.cursor()
+
+    candidate_items = items or []
+    predicted_items = []
+
+    if user_id:
+        cursor.execute("""
+            SELECT item_name, interaction_count
+            FROM user_item_interactions
+            WHERE user_id = ?
+            ORDER BY interaction_count DESC
+            LIMIT 20
+        """, (user_id,))
+
+        for row in cursor.fetchall():
+            if row['item_name'] not in candidate_items:
+                candidate_items.append(row['item_name'])
+
+    if items:
+        for item in items:
+            cursor.execute("""
+                SELECT consequent, confidence, lift
+                FROM association_rules
+                WHERE antecedent = ?
+                ORDER BY confidence DESC, lift DESC
+                LIMIT 5
+            """, (item,))
+
+            for row in cursor.fetchall():
+                if row['consequent'] not in candidate_items and row['consequent'] not in predicted_items:
+                    predicted_items.append(row['consequent'])
+
+    if not predicted_items:
+        cursor.execute("SELECT item_name FROM products ORDER BY RANDOM() LIMIT 10")
+        for row in cursor.fetchall():
+            if row['item_name'] not in candidate_items:
+                predicted_items.append(row['item_name'])
+
+    result = []
+    for item_name in predicted_items[:10]:
+        info = get_product_info(item_name, conn)
+        if info:
+            result.append(ProductInfo(**info))
+
+    conn.close()
+
+    return NextItemPrediction(
+        current_items=candidate_items[:10],
+        predicted_next_items=result,
+        model_type="association_rules" if items else "collaborative_filtering"
+    )
+
+@app.post("/api/cart-recommendations")
+def cart_recommendations(items: List[str] = Body(...)):
+    conn = get_db()
+    cursor = conn.cursor()
+
+    recommended_names = set()
+    rules_used = []
+
+    for item in items:
+        cursor.execute("""
+            SELECT consequent, confidence, lift
+            FROM association_rules
+            WHERE antecedent = ?
+            ORDER BY confidence DESC, lift DESC
+            LIMIT 5
+        """, (item,))
+
+        for row in cursor.fetchall():
+            if row['consequent'] not in items and row['consequent'] not in recommended_names:
+                recommended_names.add(row['consequent'])
+                rules_used.append({
+                    "antecedent": row['consequent'],
+                    "confidence": row['confidence'],
+                    "lift": row['lift']
+                })
+
+    if len(recommended_names) < 6:
+        cursor.execute("""
+            SELECT antecedent, confidence, lift
+            FROM association_rules
+            WHERE consequent IN ({})
+            ORDER BY confidence DESC, lift DESC
+            LIMIT 10
+        """.format(','.join('?' * len(items))), items)
+
+        for row in cursor.fetchall():
+            if row['antecedent'] not in items and row['antecedent'] not in recommended_names:
+                recommended_names.add(row['antecedent'])
+
+    recommended_items = []
+    for name in list(recommended_names)[:8]:
+        info = get_product_info(name, conn)
+        if info:
+            recommended_items.append(info)
+
+    conn.close()
+
+    return {
+        "cart_items": items,
+        "recommended_items": recommended_items,
+        "rules_used": rules_used[:8],
+        "model_type": "ANN_Association_Rules"
+    }
+
+@app.get("/api/recommendations/{user_id}", response_model=List[ProductInfo])
+def get_recommendations(user_id: str, limit: int = 10):
+    conn = get_db()
+    cursor = conn.cursor()
+    
+    cursor.execute("""
+        SELECT ti.item_name, COUNT(*) as freq 
+        FROM transactions t
+        JOIN transaction_items ti ON t.transaction_id = ti.transaction_id
+        WHERE t.user_id = ?
+        GROUP BY ti.item_name
+        ORDER BY freq DESC
+        LIMIT 5
+    """, (user_id,))
+    
+    recent_items = [row['item_name'] for row in cursor.fetchall()]
+    
+    recommended = []
+    for item in recent_items:
+        cursor.execute("""
+            SELECT consequent, confidence 
+            FROM association_rules 
+            WHERE antecedent = ? 
+            ORDER BY confidence DESC
+            LIMIT 2
+        """, (item,))
+        
+        for row in cursor.fetchall():
+            if row['consequent'] not in [r.name for r in recommended]:
+                info = get_product_info(row['consequent'], conn)
+                if info:
+                    rec = ProductInfo(**info)
+                    rec.avg_rating = info.get('avg_rating', 4.0)
+                    recommended.append(rec)
+                    break
+    
+    if len(recommended) < limit:
+        cursor.execute("""
+            SELECT item_name, interaction_count 
+            FROM user_item_interactions 
+            WHERE user_id != ? 
+            GROUP BY item_name 
+            ORDER BY SUM(interaction_count) DESC 
+            LIMIT 20
+        """, (user_id,))
+        
+        for row in cursor.fetchall():
+            item_name = row['item_name']
+            if item_name not in [r.name for r in recommended]:
+                info = get_product_info(item_name, conn)
+                if info:
+                    rec = ProductInfo(**info)
+                    rec.avg_rating = info.get('avg_rating', 4.0)
+                    recommended.append(rec)
+                    if len(recommended) >= limit:
+                        break
+    
+    conn.close()
+    return recommended[:limit]
+
+@app.get("/api/coupons", response_model=CouponRecommendation)
+@app.post("/api/coupons", response_model=CouponRecommendation)
+def get_coupons(user_id: Optional[str] = None, items: Optional[List[str]] = None, total_amount: float = 0):
+    conn = get_db()
+    cursor = conn.cursor()
+    
+    cursor.execute("SELECT * FROM coupons ORDER BY coupon_code")
+    rows = cursor.fetchall()
+    
+    available_coupons = []
+    for row in rows:
+        if row['coupon_code'] == 'NO_COUPON':
+            continue
+        
+        eligible = True
+        if row['coupon_type'] == 'percentage' and total_amount < 50:
+            eligible = False
+        elif row['coupon_type'] == 'percentage' and row['discount_value'] == 20 and total_amount < 100:
+            eligible = False
+        
+        if eligible:
+            available_coupons.append({
+                "code": row['coupon_code'],
+                "type": row['coupon_type'],
+                "discount_value": row['discount_value'],
+                "description": row['description'],
+                "estimated_savings": (
+                    total_amount * row['discount_value'] / 100 if row['coupon_type'] == 'percentage'
+                    else min(row['discount_value'], total_amount)
+                )
+            })
+    
+    available_coupons.sort(key=lambda x: x['estimated_savings'], reverse=True)
+    
+    conn.close()
+    
+    return CouponRecommendation(
+        user_id=user_id or "anonymous",
+        basket_items=items or [],
+        total_amount=total_amount,
+        available_coupons=available_coupons[:5]
+    )
+
+@app.get("/api/dashboard/stats")
+def get_dashboard_stats():
+    conn = get_db()
+    cursor = conn.cursor()
+    
+    stats = {}
+    
+    cursor.execute("SELECT COUNT(*) as count FROM users")
+    stats['total_users'] = cursor.fetchone()['count']
+    
+    cursor.execute("SELECT COUNT(*) as count FROM products")
+    stats['total_products'] = cursor.fetchone()['count']
+    
+    cursor.execute("SELECT COUNT(*) as count FROM transactions")
+    stats['total_transactions'] = cursor.fetchone()['count']
+    
+    cursor.execute("SELECT COUNT(*) as count FROM association_rules")
+    stats['total_rules'] = cursor.fetchone()['count']
+    
+    cursor.execute("SELECT AVG(final_amount) as avg FROM transactions")
+    stats['avg_basket_value'] = round(cursor.fetchone()['avg'], 2)
+    
+    cursor.execute("""
+        SELECT category, COUNT(*) as count 
+        FROM products 
+        GROUP BY category 
+        ORDER BY count DESC
+    """)
+    stats['products_by_category'] = [
+        {"category": row['category'], "count": row['count']} 
+        for row in cursor.fetchall()
+    ]
+    
+    cursor.execute("""
+        SELECT date(date, 'weekday 0', '+1 day') as week, 
+               COUNT(*) as txns, SUM(final_amount) as revenue
+        FROM transactions 
+        GROUP BY week
+        ORDER BY week DESC
+        LIMIT 8
+    """)
+    stats['weekly_sales'] = [
+        {"week": row['week'], "txns": row['txns'], "revenue": round(row['revenue'], 2)}
+        for row in cursor.fetchall()
+    ]
+    
+    cursor.execute("""
+        SELECT coupon_code, COUNT(*) as usage_count, AVG(discount_amount) as avg_discount
+        FROM transactions 
+        WHERE coupon_code != 'NO_COUPON'
+        GROUP BY coupon_code
+        ORDER BY usage_count DESC
+    """)
+    stats['coupon_usage'] = [
+        {
+            "coupon_code": row['coupon_code'],
+            "usage_count": row['usage_count'],
+            "avg_discount": round(row['avg_discount'], 2)
+        }
+        for row in cursor.fetchall()
+    ]
+    
+    conn.close()
+    return stats
+
+class CheckoutRequest(BaseModel):
+    user_id: Optional[Union[str, int]] = None
+    payment_method: str = "upi"
+    card_number: Optional[str] = None
+    card_expiry: Optional[str] = None
+    card_cvc: Optional[str] = None
+    items: Optional[List[str]] = None
+    coupon_code: Optional[str] = None
+    total_amount: float = 0
+
+@app.post("/api/checkout")
+def checkout(request: CheckoutRequest):
+    conn = get_db()
+    cursor = conn.cursor()
+
+    import time
+    transaction_id = "TXN" + str(int(time.time()))
+
+    cursor.execute("""
+        INSERT INTO transactions (
+            transaction_id, user_id, date, hour, is_weekend,
+            payment_type, total_amount, coupon_code, discount_amount, final_amount
+        ) VALUES (?, ?, date('now'), strftime('%H', 'now'), 0, ?, ?, ?, 0, ?)
+    """, (
+        transaction_id,
+        str(request.user_id) if request.user_id else "anonymous",
+        request.payment_method,
+        request.total_amount,
+        request.coupon_code or "NO_COUPON",
+        request.total_amount
+    ))
+    conn.commit()
+    conn.close()
+
+    return {
+        "status": "success",
+        "order_id": transaction_id,
+        "transaction_id": transaction_id,
+        "message": "Payment processed successfully",
+        "payment_method": request.payment_method
+    }
+
+@app.get("/", response_class=HTMLResponse)
+def serve_frontend():
+    with open(os.path.join(STATIC_DIR, "index.html"), "r") as f:
+        return HTMLResponse(content=f.read())
+
+@app.get("/health")
+def health_check():
+    return {"status": "healthy", "database": os.path.exists(DB_FILE)}
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="0.0.0.0", port=8001)
