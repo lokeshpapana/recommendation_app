@@ -1,0 +1,1 @@
+this is an app that is based on amazon recommendation system using ann and a data set with 100k rows 
