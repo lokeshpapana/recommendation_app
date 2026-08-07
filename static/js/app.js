@@ -25,6 +25,8 @@ class SupermarketApp {
         try {
             await Promise.all([this.loadProducts(), this.loadCategories(), this.loadOrders()]);
             this.renderHome();
+            const ls = document.getElementById("loading-screen");
+            if (ls) ls.style.display = "none";
         } catch (e) {
             console.error('Init error:', e);
         }

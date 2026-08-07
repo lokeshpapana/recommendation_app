@@ -2131,3 +2131,23 @@ body {
 .animate-fade-in {
     animation: fadeIn 0.3s ease-out;
 }
+
+/* ==================== LOADING SCREEN ==================== */
+.loading-screen {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 80px 20px;
+    color: #666;
+}
+
+.loading-screen i {
+    color: #ff9900;
+    margin-bottom: 16px;
+}
+
+.loading-screen p {
+    font-size: 16px;
+    color: #999;
+}

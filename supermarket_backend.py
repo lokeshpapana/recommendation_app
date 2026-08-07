@@ -283,19 +283,111 @@ def mine_association_rules():
     conn.close()
     print(f"Association rules mined successfully")
 
+def create_sample_data():
+    """Create sample data when CSV file is not available"""
+    conn = get_db()
+    cursor = conn.cursor()
+
+    sample_products = [
+        ("ITEM_001", "Apple Premium", "Fruits", 120),
+        ("ITEM_002", "Apple Standard", "Fruits", 80),
+        ("ITEM_003", "Banana Premium", "Fruits", 60),
+        ("ITEM_004", "Banana Standard", "Fruits", 40),
+        ("ITEM_005", "Orange Premium", "Fruits", 100),
+        ("ITEM_006", "Mango Premium", "Fruits", 200),
+        ("ITEM_007", "Grapes Premium", "Fruits", 150),
+        ("ITEM_008", "Milk Premium", "Dairy", 60),
+        ("ITEM_009", "Milk Standard", "Dairy", 45),
+        ("ITEM_010", "Butter Premium", "Dairy", 120),
+        ("ITEM_011", "Cheese Premium", "Dairy", 180),
+        ("ITEM_012", "Curd Standard", "Dairy", 40),
+        ("ITEM_013", "Paneer Premium", "Dairy", 200),
+        ("ITEM_014", "Bread Premium", "Bakery", 50),
+        ("ITEM_015", "Bread Standard", "Bakery", 35),
+        ("ITEM_016", "Biscuits Premium", "Bakery", 80),
+        ("ITEM_017", "Cake Premium", "Bakery", 250),
+        ("ITEM_018", "Sugar Premium", "Staples", 50),
+        ("ITEM_019", "Sugar Standard", "Staples", 40),
+        ("ITEM_020", "Rice Premium", "Staples", 150),
+        ("ITEM_021", "Rice Standard", "Staples", 100),
+        ("ITEM_022", "Wheat Flour Premium", "Staples", 80),
+        ("ITEM_023", "Dal Premium", "Staples", 120),
+        ("ITEM_024", "Dal Standard", "Staples", 90),
+        ("ITEM_025", "Tea Premium", "Beverages", 200),
+        ("ITEM_026", "Tea Standard", "Beverages", 120),
+        ("ITEM_027", "Coffee Premium", "Beverages", 300),
+        ("ITEM_028", "Juice Premium", "Beverages", 150),
+        ("ITEM_029", "Onion Premium", "Vegetables", 40),
+        ("ITEM_030", "Potato Premium", "Vegetables", 30),
+        ("ITEM_031", "Tomato Premium", "Vegetables", 50),
+        ("ITEM_032", "Chilli Premium", "Vegetables", 60),
+        ("ITEM_033", "Chips Premium", "Snacks", 50),
+        ("ITEM_034", "Namkeen Premium", "Snacks", 80),
+        ("ITEM_035", "Chocolate Premium", "Snacks", 120),
+        ("ITEM_036", "Soap Premium", "Personal Care", 60),
+        ("ITEM_037", "Shampoo Premium", "Personal Care", 150),
+        ("ITEM_038", "Toothpaste Premium", "Personal Care", 80),
+        ("ITEM_039", "Face Wash Premium", "Personal Care", 120),
+    ]
+
+    for item_id, name, category, price in sample_products:
+        image_url = f"/static/images/products/{item_id}.svg"
+        cursor.execute("""
+            INSERT OR REPLACE INTO products (item_id, item_name, category, unit_price, rating, review_count, image_url)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, (item_id, name, category, price, 4.0, 10, image_url))
+
+    sample_rules = [
+        ("Apple Premium", "Banana Premium", 0.05, 0.4, 1.5),
+        ("Milk Premium", "Bread Premium", 0.06, 0.5, 1.8),
+        ("Tea Premium", "Sugar Premium", 0.07, 0.6, 2.0),
+        ("Rice Premium", "Dal Premium", 0.08, 0.55, 1.7),
+        ("Butter Premium", "Bread Premium", 0.04, 0.45, 1.6),
+        ("Onion Premium", "Potato Premium", 0.06, 0.5, 1.4),
+        ("Coffee Premium", "Sugar Premium", 0.05, 0.5, 1.8),
+        ("Chips Premium", "Chocolate Premium", 0.04, 0.35, 1.3),
+    ]
+
+    for ant, conf, sup, conf2, lift in sample_rules:
+        cursor.execute("""
+            INSERT OR REPLACE INTO association_rules (antecedent, consequent, support, confidence, lift)
+            VALUES (?, ?, ?, ?, ?)
+        """, (ant, conf, sup, conf2, lift))
+
+    sample_coupons = [
+        ("SAVE10", "percentage", 10, "10% off on orders above ₹200"),
+        ("FLAT50", "fixed", 50, "₹50 off on orders above ₹300"),
+        ("WELCOME20", "percentage", 20, "20% off for new users"),
+        ("FREESHIP", "fixed", 40, "Free shipping on orders above ₹500"),
+    ]
+
+    for code, ctype, val, desc in sample_coupons:
+        cursor.execute("""
+            INSERT OR REPLACE INTO coupons (coupon_code, coupon_type, discount_value, description)
+            VALUES (?, ?, ?, ?)
+        """, (code, ctype, val, desc))
+
+    conn.commit()
+    conn.close()
+    print("Sample data created successfully")
+
 def ensure_database():
     """Ensure database exists and is populated"""
     if not os.path.exists(DB_FILE):
         init_database()
-        load_data()
-        mine_association_rules()
-    
+        if os.path.exists(DATA_FILE):
+            load_data()
+            mine_association_rules()
+        else:
+            print("CSV data file not found, creating sample data...")
+            create_sample_data()
+
     conn = sqlite3.connect(DB_FILE)
     cursor = conn.cursor()
     cursor.execute("SELECT COUNT(*) FROM association_rules")
     rule_count = cursor.fetchone()[0]
     conn.close()
-    
+
     if rule_count == 0:
         mine_association_rules()
 
