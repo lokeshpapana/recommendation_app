@@ -3,27 +3,30 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Supermart - Amazon-like Grocery Store</title>
+    <title>Supermart - AI Recommendation System</title>
     <link rel="icon" type="image/svg+xml" href="/static/images/favicon.svg">
     <link rel="stylesheet" href="/static/css/style.css">
     <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 </head>
 <body>
     <div id="app">
         <header class="header">
             <div class="header-top">
                 <a href="#" class="logo" onclick="app.showSection('home')">
-                    <i class="fas fa-shopping-basket"></i>
+                    <div class="logo-icon"><i class="fas fa-robot"></i></div>
                     <span>Supermart</span>
                 </a>
                 <div class="search-container">
-                    <input type="text" id="search-input" placeholder="Search for products..." autocomplete="off">
-                    <button type="submit"><i class="fas fa-search"></i></button>
+                    <div class="search-input-wrapper">
+                        <input type="text" id="search-input" placeholder="Search movies, books, products..." autocomplete="off">
+                        <button onclick="app.doSearch()"><i class="fas fa-search"></i></button>
+                    </div>
                     <div id="search-suggestions" class="search-suggestions"></div>
                 </div>
                 <div class="header-actions">
                     <button class="action-btn" onclick="app.showOrders()">
-                        <i class="far fa-clipboard"></i>
+                        <i class="fas fa-clipboard-list"></i>
                         <span>Orders</span>
                     </button>
                     <button class="action-btn" onclick="app.toggleCart()">
@@ -31,7 +34,7 @@
                         <span class="badge" id="cart-count">0</span>
                     </button>
                     <button class="action-btn" onclick="app.toggleAccount()">
-                        <i class="far fa-user"></i>
+                        <i class="fas fa-user-circle"></i>
                         <span id="user-label">Sign In</span>
                     </button>
                 </div>
@@ -42,13 +45,13 @@
                         <i class="fas fa-home"></i> Home
                     </button>
                     <button id="products-link" class="nav-link" onclick="app.showSection('products')">
-                        <i class="fas fa-box-open"></i> All Products
+                        <i class="fas fa-th-large"></i> All Products
                     </button>
                     <button id="deals-link" class="nav-link" onclick="app.showSection('deals')">
                         <i class="fas fa-bolt"></i> Today's Deals
                     </button>
                     <button id="recommendations-link" class="nav-link" onclick="app.showSection('recommendations')">
-                        <i class="fas fa-star"></i> Recommendations
+                        <i class="fas fa-magic"></i> AI Recommendations
                     </button>
                 </div>
                 <div class="nav-right">
@@ -56,7 +59,7 @@
                         <i class="fas fa-ticket-alt"></i> Coupons
                     </button>
                     <button id="basket-link" class="nav-link" onclick="app.showSection('basket')">
-                        <i class="fas fa-project-diagram"></i> Basket Completion
+                        <i class="fas fa-brain"></i> Smart Basket
                     </button>
                 </div>
             </nav>
@@ -66,7 +69,7 @@
             <div id="content">
                 <div class="loading-screen" id="loading-screen">
                     <i class="fas fa-spinner fa-spin fa-3x"></i>
-                    <p>Loading Supermart...</p>
+                    <p>Loading AI Recommendations...</p>
                 </div>
             </div>
         </main>
@@ -102,19 +105,18 @@
                 <div class="footer-section">
                     <h3>Follow Us</h3>
                     <div class="social-icons">
-                        <i class="fab fa-facebook-square"></i>
-                        <i class="fab fa-twitter-square"></i>
-                        <i class="fab fa-instagram-square"></i>
+                        <i class="fab fa-facebook"></i>
+                        <i class="fab fa-twitter"></i>
+                        <i class="fab fa-instagram"></i>
                         <i class="fab fa-youtube"></i>
                     </div>
                 </div>
             </div>
             <div class="footer-bottom">
-                <p>&copy; 2025 Supermart. All rights reserved.</p>
+                <p>&copy; 2025 Supermart AI. All rights reserved.</p>
             </div>
         </footer>
 
-        <!-- Modals -->
         <!-- Product Detail Modal -->
         <div id="product-modal" class="modal">
             <div class="modal-content product-modal-content">
@@ -126,8 +128,8 @@
         <!-- Cart Modal -->
         <div id="cart-modal" class="modal">
             <div class="modal-content cart-modal-content">
-                <span class="close" onclick="app.toggleCart()">×</span>
-                <h2>Shopping Cart</h2>
+                <span class="close" onclick="app.toggleCart()">&times;</span>
+                <h2><i class="fas fa-shopping-cart"></i> Shopping Cart</h2>
                 <div id="cart-items"></div>
                 <div id="cart-empty" class="empty-cart" style="display: none;">Your cart is empty.</div>
                 <div id="cart-total" class="cart-total" style="display: none;">
@@ -138,7 +140,7 @@
                         </div>
                         <div class="summary-row">
                             <span>Discount:</span>
-                            <span id="cart-discount" class="discount-amount">-₹0.00</span>
+                            <span id="cart-discount" class="discount">-₹0.00</span>
                         </div>
                         <div class="summary-row">
                             <span>Tax (5%):</span>
@@ -165,8 +167,8 @@
         <!-- Checkout Modal -->
         <div id="checkout-modal" class="modal">
             <div class="modal-content checkout-modal-content">
-                <span class="close" onclick="app.hideCheckoutModal()">×</span>
-                <h2>Checkout</h2>
+                <span class="close" onclick="app.hideCheckoutModal()">&times;</span>
+                <h2><i class="fas fa-lock"></i> Secure Checkout</h2>
                 <div id="checkout-content"></div>
             </div>
         </div>
@@ -174,8 +176,8 @@
         <!-- Orders Modal -->
         <div id="orders-modal" class="modal">
             <div class="modal-content">
-                <span class="close" onclick="app.hideOrdersModal()">×</span>
-                <h2>Your Orders</h2>
+                <span class="close" onclick="app.hideOrdersModal()">&times;</span>
+                <h2><i class="fas fa-history"></i> Your Orders</h2>
                 <div id="orders-list"></div>
             </div>
         </div>
@@ -184,7 +186,7 @@
         <div id="login-modal" class="modal">
             <div class="modal-content">
                 <span class="close" onclick="app.hideLoginModal()">&times;</span>
-                <h2>Sign In</h2>
+                <h2><i class="fas fa-user"></i> Sign In</h2>
                 <form id="login-form">
                     <div class="form-group">
                         <label for="username">Email or phone number</label>
@@ -203,7 +205,7 @@
         </div>
     </div>
 
-    <script src="/static/js/app.js?v=3"></script>
+    <script src="/static/js/app.js?v=4"></script>
     <script>
         const app = new SupermarketApp();
     </script>
