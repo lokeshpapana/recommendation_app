@@ -402,35 +402,47 @@ def ensure_database():
 
 ensure_database()
 
-# ==================== GNN Model Initialization ====================
-print("Initializing GNN Model...")
-gnn_graph = ProductGraph()
-gnn_model = SimpleGNN(embedding_dim=64, num_layers=2, learning_rate=0.01)
+# ==================== GNN Model Initialization (Lazy) ====================
+gnn_graph = None
+gnn_model = None
+gnn_initialized = False
 
-# Build graph from transaction data
-conn = get_db()
-cursor = conn.cursor()
-cursor.execute("SELECT transaction_id, item_name FROM transaction_items ORDER BY transaction_id")
-rows = cursor.fetchall()
+def init_gnn():
+    """Initialize GNN model lazily"""
+    global gnn_graph, gnn_model, gnn_initialized
+    if gnn_initialized:
+        return
+    print("Initializing GNN Model...")
+    gnn_graph = ProductGraph()
+    gnn_model = SimpleGNN(embedding_dim=16, num_layers=1, learning_rate=0.05)
 
-# Group by transaction
-transactions = defaultdict(list)
-for txn_id, item_name in rows:
-    transactions[txn_id].append(item_name)
+    # Build graph from transaction data
+    conn = sqlite3.connect(DB_FILE)
+    conn.row_factory = sqlite3.Row
+    cursor = conn.cursor()
+    cursor.execute("SELECT transaction_id, item_name FROM transaction_items ORDER BY transaction_id")
+    rows = cursor.fetchall()
 
-transaction_list = list(transactions.values())
-conn.close()
+    # Group by transaction
+    transactions = defaultdict(list)
+    for txn_id, item_name in rows:
+        transactions[txn_id].append(item_name)
 
-# Build graph and train GNN
-if transaction_list:
-    print(f"Building graph from {len(transaction_list)} transactions...")
-    gnn_graph.build_from_transactions(transaction_list)
-    print(f"Graph built: {len(gnn_graph.product_list)} nodes")
-    print("Training GNN model...")
-    gnn_model.train(gnn_graph, num_epochs=30)
-    print("GNN model trained successfully!")
-else:
-    print("No transaction data for GNN training")
+    transaction_list = list(transactions.values())
+    conn.close()
+
+    # Build graph and train GNN (limit to 1000 transactions for speed)
+    if transaction_list:
+        sample = transaction_list[:1000]
+        print(f"Building graph from {len(sample)} transactions...")
+        gnn_graph.build_from_transactions(sample)
+        print(f"Graph built: {len(gnn_graph.product_list)} nodes")
+        print("Training GNN model...")
+        gnn_model.train(gnn_graph, num_epochs=5)
+        print("GNN model trained successfully!")
+    else:
+        print("No transaction data for GNN training")
+    gnn_initialized = True
 
 # ==================== Helper Functions ====================
 def get_db():
@@ -686,6 +698,7 @@ def cart_recommendations(items: List[str] = Body(...)):
 @app.post("/api/gnn-recommendations")
 def gnn_recommendations(items: List[str] = Body(...)):
     """GNN-based recommendations using graph neural networks"""
+    init_gnn()
     # Get product name to ID mapping
     conn = get_db()
     cursor = conn.cursor()
@@ -715,6 +728,7 @@ def gnn_recommendations(items: List[str] = Body(...)):
 def performance_metrics():
     """Compare performance of Association Rules vs GNN"""
     import time
+    init_gnn()
 
     conn = get_db()
     cursor = conn.cursor()

@@ -64,7 +64,7 @@ class ProductGraph:
 class SimpleGNN:
     """GraphSAGE-style GNN for product embeddings"""
 
-    def __init__(self, embedding_dim=64, num_layers=2, learning_rate=0.01):
+    def __init__(self, embedding_dim=16, num_layers=1, learning_rate=0.05):
         self.embedding_dim = embedding_dim
         self.num_layers = num_layers
         self.learning_rate = learning_rate
