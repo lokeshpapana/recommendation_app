@@ -285,7 +285,8 @@ def mine_association_rules():
 
 def create_sample_data():
     """Create sample data when CSV file is not available"""
-    conn = get_db()
+    conn = sqlite3.connect(DB_FILE)
+    conn.row_factory = sqlite3.Row
     cursor = conn.cursor()
 
     sample_products = [
