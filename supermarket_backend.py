@@ -14,6 +14,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import List, Dict, Optional, Tuple, Union
 
+# Import GNN Model
+import sys
+sys.path.insert(0, os.path.dirname(__file__))
+from gnn_model import ProductGraph, SimpleGNN, PerformanceMetrics
+
 # Paths
 DATA_FILE = r"C:\Users\lokes\Downloads\projects\project 1\data\supermarket_100k_200items_FIXED_100k.csv"
 DB_FILE = os.path.join(os.path.dirname(__file__), "supermarket.db")
@@ -397,6 +402,36 @@ def ensure_database():
 
 ensure_database()
 
+# ==================== GNN Model Initialization ====================
+print("Initializing GNN Model...")
+gnn_graph = ProductGraph()
+gnn_model = SimpleGNN(embedding_dim=64, num_layers=2, learning_rate=0.01)
+
+# Build graph from transaction data
+conn = get_db()
+cursor = conn.cursor()
+cursor.execute("SELECT transaction_id, item_name FROM transaction_items ORDER BY transaction_id")
+rows = cursor.fetchall()
+
+# Group by transaction
+transactions = defaultdict(list)
+for txn_id, item_name in rows:
+    transactions[txn_id].append(item_name)
+
+transaction_list = list(transactions.values())
+conn.close()
+
+# Build graph and train GNN
+if transaction_list:
+    print(f"Building graph from {len(transaction_list)} transactions...")
+    gnn_graph.build_from_transactions(transaction_list)
+    print(f"Graph built: {len(gnn_graph.product_list)} nodes")
+    print("Training GNN model...")
+    gnn_model.train(gnn_graph, num_epochs=30)
+    print("GNN model trained successfully!")
+else:
+    print("No transaction data for GNN training")
+
 # ==================== Helper Functions ====================
 def get_db():
     conn = sqlite3.connect(DB_FILE)
@@ -646,6 +681,118 @@ def cart_recommendations(items: List[str] = Body(...)):
         "recommended_items": recommended_items,
         "rules_used": rules_used[:8],
         "model_type": "ANN_Association_Rules"
+    }
+
+@app.post("/api/gnn-recommendations")
+def gnn_recommendations(items: List[str] = Body(...)):
+    """GNN-based recommendations using graph neural networks"""
+    # Get product name to ID mapping
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT item_id, item_name FROM products")
+    name_to_id = {row['item_name']: row['item_id'] for row in cursor.fetchall()}
+    id_to_name = {v: k for k, v in name_to_id.items()}
+
+    # Get GNN recommendations (returns product names with similarity scores)
+    gnn_results = gnn_model.get_recommendations_for_basket(items, top_k=6)
+
+    recommended_items = []
+    for product_name, score in gnn_results:
+        info = get_product_info(product_name, conn)
+        if info:
+            info['gnn_score'] = round(score, 4)
+            recommended_items.append(info)
+
+    conn.close()
+
+    return {
+        "cart_items": items,
+        "recommended_items": recommended_items,
+        "model_type": "GNN_GraphSAGE"
+    }
+
+@app.get("/api/performance-metrics")
+def performance_metrics():
+    """Compare performance of Association Rules vs GNN"""
+    import time
+
+    conn = get_db()
+    cursor = conn.cursor()
+
+    # Get all transactions for testing
+    cursor.execute("SELECT transaction_id, item_name FROM transaction_items ORDER BY transaction_id")
+    rows = cursor.fetchall()
+    transactions = defaultdict(list)
+    for txn_id, item_name in rows:
+        transactions[txn_id].append(item_name)
+    transaction_list = [items for items in transactions.values() if len(items) >= 4]
+
+    # Get product categories
+    cursor.execute("SELECT item_name, category FROM products")
+    product_categories = {row['item_name']: row['category'] for row in cursor.fetchall()}
+    conn.close()
+
+    # Use subset for testing
+    test_data = transaction_list[:1000]
+
+    # Association Rules recommendation function
+    def ar_recommend(input_items, top_k=5):
+        conn = get_db()
+        cursor = conn.cursor()
+        recommended = set()
+        for item in input_items:
+            cursor.execute("""
+                SELECT consequent FROM association_rules
+                WHERE antecedent = ? ORDER BY confidence DESC LIMIT 5
+            """, (item,))
+            for row in cursor.fetchall():
+                if row['consequent'] not in input_items:
+                    recommended.add(row['consequent'])
+        conn.close()
+        return [(name, 1.0) for name in list(recommended)[:top_k]]
+
+    # GNN recommendation function
+    def gnn_recommend(input_items, top_k=5):
+        return gnn_model.get_recommendations_for_basket(input_items, top_k=top_k)
+
+    # Evaluate both models
+    metrics = PerformanceMetrics()
+
+    # Measure latency
+    start = time.time()
+    ar_results = metrics.evaluate_model(test_data, ar_recommend, product_categories, k=5)
+    ar_latency = (time.time() - start) * 1000
+
+    start = time.time()
+    gnn_results = metrics.evaluate_model(test_data, gnn_recommend, product_categories, k=5)
+    gnn_latency = (time.time() - start) * 1000
+
+    return {
+        "association_rules": {
+            "precision_at_5": round(ar_results['precision_at_k'], 4),
+            "recall_at_5": round(ar_results['recall_at_k'], 4),
+            "hit_rate": round(ar_results['hit_rate'], 4),
+            "diversity": round(ar_results['diversity'], 4),
+            "coverage": round(ar_results['coverage'], 4),
+            "latency_ms": round(ar_latency, 2),
+            "test_cases": ar_results['num_test_cases']
+        },
+        "gnn": {
+            "precision_at_5": round(gnn_results['precision_at_k'], 4),
+            "recall_at_5": round(gnn_results['recall_at_k'], 4),
+            "hit_rate": round(gnn_results['hit_rate'], 4),
+            "diversity": round(gnn_results['diversity'], 4),
+            "coverage": round(gnn_results['coverage'], 4),
+            "latency_ms": round(gnn_latency, 2),
+            "test_cases": gnn_results['num_test_cases']
+        },
+        "winner": "GNN" if (gnn_results['precision_at_k'] + gnn_results['recall_at_k']) > (ar_results['precision_at_k'] + ar_results['recall_at_k']) else "Association Rules",
+        "comparison": {
+            "better_precision": "GNN" if gnn_results['precision_at_k'] > ar_results['precision_at_k'] else "AR",
+            "better_recall": "GNN" if gnn_results['recall_at_k'] > ar_results['recall_at_k'] else "AR",
+            "better_diversity": "GNN" if gnn_results['diversity'] > ar_results['diversity'] else "AR",
+            "faster": "GNN" if gnn_latency < ar_latency else "AR"
+        }
     }
 
 @app.get("/api/recommendations/{user_id}", response_model=List[ProductInfo])

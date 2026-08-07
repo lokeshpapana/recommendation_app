@@ -113,6 +113,7 @@ class SupermarketApp {
         else if (section === 'recommendations') this.renderRecommendations();
         else if (section === 'coupons') this.renderCoupons();
         else if (section === 'basket') this.renderBasketSection();
+        else if (section === 'compare') this.renderModelComparison();
     }
 
     renderHome() {
@@ -603,6 +604,52 @@ class SupermarketApp {
     saveOrders() { try { localStorage.setItem('supermart_orders', JSON.stringify(this.orders)); } catch (e) {} }
     showOrders() { const m = document.getElementById('orders-modal'); const l = document.getElementById('orders-list'); if (!m || !l) return; l.innerHTML = this.orders.length ? this.orders.map(o => '<div class="order-item"><div class="order-header"><span>Order #' + o.id + '</span><span class="order-status">' + o.status + '</span></div><div class="order-details"><span>' + o.date + '</span><span>₹' + o.total.toFixed(2) + '</span></div></div>').join('') : '<div class="empty-state"><i class="fas fa-box-open"></i><p>No orders yet</p></div>'; m.classList.add('active'); }
     hideOrdersModal() { const m = document.getElementById('orders-modal'); if (m) m.classList.remove('active'); }
+
+    async renderModelComparison() {
+        const content = document.getElementById('content');
+        content.innerHTML = '<div class="compare-page"><div class="section-header"><div><div class="section-title"><i class="fas fa-chart-bar"></i> Model Performance Comparison</div><div class="section-subtitle">Association Rules vs Graph Neural Network</div></div></div><div class="compare-loading"><i class="fas fa-spinner fa-spin fa-2x"></i><p>Evaluating models...</p></div></div>';
+        try {
+            const r = await fetch('/api/performance-metrics');
+            const d = await r.json();
+            const ar = d.association_rules, gnn = d.gnn;
+            const arWins = (ar.precision_at_5 >= gnn.precision_at_5 ? 1 : 0) + (ar.recall_at_5 >= gnn.recall_at_5 ? 1 : 0) + (ar.hit_rate >= gnn.hit_rate ? 1 : 0) + (ar.diversity >= gnn.diversity ? 1 : 0);
+            const gnnWins = (gnn.precision_at_5 >= ar.precision_at_5 ? 1 : 0) + (gnn.recall_at_5 >= ar.recall_at_5 ? 1 : 0) + (gnn.hit_rate >= ar.hit_rate ? 1 : 0) + (gnn.diversity >= ar.diversity ? 1 : 0);
+
+            const bar = (val, max) => '<div class="metric-bar"><div class="metric-fill" style="width:' + (val * 100) + '%"></div></div>';
+
+            content.innerHTML = '<div class="compare-page"><div class="section-header"><div><div class="section-title"><i class="fas fa-chart-bar"></i> Model Performance Comparison</div><div class="section-subtitle">Association Rules vs Graph Neural Network</div></div></div>' +
+            '<div class="winner-banner ' + (gnnWins > arWins ? 'gnn' : 'ar') + '"><i class="fas fa-trophy"></i> Winner: ' + (gnnWins > arWins ? 'Graph Neural Network (GNN)' : 'Association Rules') + '</div>' +
+            '<div class="compare-grid">' +
+                '<div class="compare-card ar"><div class="compare-header"><i class="fas fa-project-diagram"></i> Association Rules</div><div class="compare-body">' +
+                    '<div class="metric"><span>Precision@5</span><span>' + (ar.precision_at_5 * 100).toFixed(1) + '%</span>' + bar(ar.precision_at_5, 1) + '</div>' +
+                    '<div class="metric"><span>Recall@5</span><span>' + (ar.recall_at_5 * 100).toFixed(1) + '%</span>' + bar(ar.recall_at_5, 1) + '</div>' +
+                    '<div class="metric"><span>Hit Rate</span><span>' + (ar.hit_rate * 100).toFixed(1) + '%</span>' + bar(ar.hit_rate, 1) + '</div>' +
+                    '<div class="metric"><span>Diversity</span><span>' + (ar.diversity * 100).toFixed(1) + '%</span>' + bar(ar.diversity, 1) + '</div>' +
+                    '<div class="metric"><span>Coverage</span><span>' + (ar.coverage * 100).toFixed(1) + '%</span>' + bar(ar.coverage, 1) + '</div>' +
+                    '<div class="metric"><span>Latency</span><span>' + ar.latency_ms + ' ms</span></div>' +
+                '</div></div>' +
+                '<div class="compare-card gnn"><div class="compare-header"><i class="fas fa-brain"></i> Graph Neural Network</div><div class="compare-body">' +
+                    '<div class="metric"><span>Precision@5</span><span>' + (gnn.precision_at_5 * 100).toFixed(1) + '%</span>' + bar(gnn.precision_at_5, 1) + '</div>' +
+                    '<div class="metric"><span>Recall@5</span><span>' + (gnn.recall_at_5 * 100).toFixed(1) + '%</span>' + bar(gnn.recall_at_5, 1) + '</div>' +
+                    '<div class="metric"><span>Hit Rate</span><span>' + (gnn.hit_rate * 100).toFixed(1) + '%</span>' + bar(gnn.hit_rate, 1) + '</div>' +
+                    '<div class="metric"><span>Diversity</span><span>' + (gnn.diversity * 100).toFixed(1) + '%</span>' + bar(gnn.diversity, 1) + '</div>' +
+                    '<div class="metric"><span>Coverage</span><span>' + (gnn.coverage * 100).toFixed(1) + '%</span>' + bar(gnn.coverage, 1) + '</div>' +
+                    '<div class="metric"><span>Latency</span><span>' + gnn.latency_ms + ' ms</span></div>' +
+                '</div></div>' +
+            '</div>' +
+            '<div class="compare-insights"><h3><i class="fas fa-lightbulb"></i> Key Insights</h3><ul>' +
+                '<li><strong>Better Precision:</strong> ' + d.comparison.better_precision + ' - Recommends more relevant items</li>' +
+                '<li><strong>Better Recall:</strong> ' + d.comparison.better_recall + ' - Finds more relevant items</li>' +
+                '<li><strong>Better Diversity:</strong> ' + d.comparison.better_diversity + ' - More varied recommendations</li>' +
+                '<li><strong>Faster:</strong> ' + d.comparison.faster + ' - Lower response time</li>' +
+                '<li><strong>Tested on:</strong> ' + ar.test_cases + ' real transactions</li>' +
+            '</ul></div>' +
+            '<div class="model-info"><div class="info-card"><h4>Association Rules</h4><p>Uses co-purchase patterns from transaction data. Finds items frequently bought together using support, confidence, and lift metrics.</p></div><div class="info-card"><h4>Graph Neural Network</h4><p>Uses GraphSAGE-style message passing on product co-purchase graph. Learns dense embeddings capturing complex relationships between products.</p></div></div>' +
+            '</div>';
+        } catch (e) {
+            content.innerHTML = '<div class="compare-page"><div class="empty-state"><i class="fas fa-exclamation-circle"></i><h3>Error loading metrics</h3><p>' + e.message + '</p></div></div>';
+        }
+    }
 }
 
 var app = new SupermarketApp();
