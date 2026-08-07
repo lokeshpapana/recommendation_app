@@ -335,7 +335,7 @@ def create_sample_data():
     ]
 
     for item_id, name, category, price in sample_products:
-        image_url = f"/static/images/products/{item_id}.svg"
+        image_url = f"/static/images/products/{item_id}.jpg"
         cursor.execute("""
             INSERT OR REPLACE INTO products (item_id, item_name, category, unit_price, rating, review_count, image_url)
             VALUES (?, ?, ?, ?, ?, ?, ?)
