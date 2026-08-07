@@ -97,7 +97,10 @@ def init_database():
             item_id TEXT PRIMARY KEY,
             item_name TEXT UNIQUE,
             category TEXT,
-            unit_price REAL
+            unit_price REAL,
+            rating REAL DEFAULT 4.0,
+            review_count INTEGER DEFAULT 0,
+            image_url TEXT
         )
     """)
     
