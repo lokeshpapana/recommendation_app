@@ -1,23 +1,6 @@
 @echo off
-echo Initializing supermarket database...
-echo.
-
-if exist "supermarket.db" (
-    echo Removing existing database...
-    del "supermarket.db"
-)
-
-echo Running database initialization...
-python3 init_db.py
-
-if %ERRORLEVEL%==0 (
-    echo SUCCESS: Database initialized successfully!
-) else (
-    echo ERROR: Failed to initialize database.
-    pause
-    exit /b 1
-)
-
-echo.
-echo Database is ready. Starting FastAPI server...
-python3 -m uvicorn supermarket_backend:app --host 0.0.0.0 --port 8002 --no-reload
+cd /d "%~dp0"
+echo Starting Supermart Recommendation System...
+echo The database is created automatically when the server starts.
+echo Open http://127.0.0.1:8000 in your browser.
+python -m uvicorn supermarket_backend:app --host 127.0.0.1 --port 8000

@@ -20,9 +20,13 @@ sys.path.insert(0, os.path.dirname(__file__))
 from gnn_model import ProductGraph, SimpleGNN, PerformanceMetrics
 
 # Paths
-DATA_FILE = r"C:\Users\lokes\Downloads\projects\project 1\data\supermarket_100k_200items_FIXED_100k.csv"
-DB_FILE = os.path.join(os.path.dirname(__file__), "supermarket.db")
-STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DATA_FILE = os.environ.get(
+    "SUPERMARKET_DATA_FILE",
+    os.path.join(BASE_DIR, "data", "supermarket_100k_200items_FIXED_100k.csv"),
+)
+DB_FILE = os.environ.get("SUPERMARKET_DB_FILE", os.path.join(BASE_DIR, "supermarket.db"))
+STATIC_DIR = os.path.join(BASE_DIR, "static")
 
 # FastAPI app
 app = FastAPI(title="Supermarket Recommendation System", version="1.0.0")
@@ -129,7 +133,7 @@ def init_database():
         CREATE TABLE transaction_items (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             transaction_id TEXT,
-            item_id INTEGER,
+            item_id TEXT,
             item_name TEXT,
             quantity INTEGER,
             unit_price REAL,
@@ -193,8 +197,30 @@ def load_data():
     users_df['age'] = users_df['age'].astype(int)
     users_df.to_sql('users', conn, if_exists='append', index=False)
     
-    products_df = df.drop_duplicates(subset=['item_id']).reset_index(drop=True)
+    products_df = df.drop_duplicates(subset=['item_id'])[
+        ['item_id', 'item_name', 'category', 'unit_price']
+    ].copy()
+    products_df['rating'] = 4.0
+    products_df['review_count'] = 0
+    products_df['image_url'] = products_df['item_id'].map(
+        lambda item_id: f"/static/images/products/{item_id}.svg"
+    )
     products_df.to_sql('products', conn, if_exists='append', index=False)
+
+    transaction_columns = [
+        'transaction_id', 'user_id', 'date', 'hour', 'is_weekend',
+        'payment_type', 'coupon_code', 'discount_amount', 'final_amount',
+    ]
+    transactions_df = df[transaction_columns].drop_duplicates(
+        subset=['transaction_id']
+    ).copy()
+    transaction_totals = df.groupby('transaction_id')['amount'].sum().rename('total_amount')
+    transactions_df = transactions_df.merge(
+        transaction_totals, on='transaction_id'
+    )
+    transactions_df['hour'] = transactions_df['hour'].astype(int)
+    transactions_df['is_weekend'] = transactions_df['is_weekend'].astype(int)
+    transactions_df.to_sql('transactions', conn, if_exists='append', index=False)
     
     tx_items_df = df[['transaction_id', 'item_id', 'item_name', 'quantity', 'unit_price', 'amount']].copy()
     tx_items_df['quantity'] = tx_items_df['quantity'].astype(int)
