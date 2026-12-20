@@ -20,7 +20,10 @@ sys.path.insert(0, os.path.dirname(__file__))
 from gnn_model import ProductGraph, SimpleGNN, PerformanceMetrics
 
 # Paths
-DATA_FILE = r"C:\Users\lokes\Downloads\projects\project 1\data\supermarket_100k_200items_FIXED_100k.csv"
+DATA_FILE = os.environ.get(
+    "SUPERMARKET_DATA_FILE",
+    os.path.join(os.path.dirname(__file__), "data", "supermarket_100k_200items_FIXED_100k.csv"),
+)
 DB_FILE = os.path.join(os.path.dirname(__file__), "supermarket.db")
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 
